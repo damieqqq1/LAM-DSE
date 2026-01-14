@@ -8,6 +8,7 @@ import os
 def parse_args():
     parser = argparse.ArgumentParser(description="Create dataset from CSVs")
     parser.add_argument("--workload", type=str, required=True, help="Workload name (e.g., atax, bicg)")
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
     return parser.parse_args()
 
 # ==========================
@@ -123,8 +124,9 @@ def combine_with_metrics(vector_csv, metrics_csv, output_txt):
 if __name__ == "__main__":
     args = parse_args()
     dataset_name = args.workload
-
-    BASE_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{dataset_name}/ORt"
+    tag = args.experiment_tag
+    
+    BASE_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{dataset_name}/{tag}"
     CONFIG_CSV = os.path.join(BASE_DIR, "config_summary.csv")
     METRICS_CSV = os.path.join(BASE_DIR, "metrics_summary.csv")
     VECTOR_CSV = os.path.join(BASE_DIR, "vector.csv")

@@ -22,6 +22,10 @@ echo "📝 日志将保存至: $LOG_FILE"
 # 将后续所有的 标准输出(1) 和 错误输出(2) 都通过 tee 输出到屏幕和文件
 # 这里的 exec > >(...) 是 bash 的进程替换功能
 exec > >(tee -i "$LOG_FILE") 2>&1
+# ========================================================
+# 使用时间戳作为实验的唯一标识，例如: ORt_20231230_120000
+EXP_TAG="ORt_$(date +"%Y%m%d_%H%M%S")"
+echo "🆔 本次实验标签: $EXP_TAG"
 
 # ========================================================
 # 1. 参数检查
@@ -50,7 +54,7 @@ SCRIPT_PARETO="_08_calc_pareto.py"
 
 # 结果输出目录 (需要与 Python 脚本中的 BASE_DIR 保持一致)
 # 这里假设 Python 脚本中硬编码的路径也是这个结构，主要用于 Shell 里的目录检查
-RESULT_DIR_BASE="/home/zhoushijun/sim/gem5/m5out/poly_sim/${WORKLOAD}/ORt"
+RESULT_DIR_BASE="/home/zhoushijun/sim/gem5/m5out/poly_sim/${WORKLOAD}/${EXP_TAG}"
 
 echo "⚙️  配置: 负载=$WORKLOAD, 线程=$WORKERS, 初始=$INIT_SAMPLES, 迭代=$ITERATIONS 轮"
 
@@ -75,7 +79,7 @@ echo "########################################################"
 # 开始计时
 T_START_INIT=$(date +%s)
 
-DATASET_FILE="/home/zhoushijun/framework_PolyBench/result/BoomExplorer/${WORKLOAD}/ORt/${WORKLOAD}.txt"
+DATASET_FILE="/home/zhoushijun/framework_PolyBench/result/BoomExplorer/${WORKLOAD}/${EXP_TAG}/${WORKLOAD}.txt"
 
 if [ -f "$DATASET_FILE" ]; then
     echo "⚠️  检测到数据集 $DATASET_FILE 已存在！"
@@ -83,7 +87,7 @@ if [ -f "$DATASET_FILE" ]; then
     
     # 1. 仅运行模型训练（基于已有数据）
     echo "5️⃣  [Surrogate] 基于现有数据训练代理模型..."
-    python3 $SCRIPT_TRAIN --workload $WORKLOAD
+    python3 $SCRIPT_TRAIN --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Init Train"
 
     # 2. 【关键修正】更新 CURRENT_TOTAL 为实际行数
@@ -99,23 +103,23 @@ else
     echo "🆕  未检测到数据集，开始完整初始化流程..."
     
     echo "1️⃣  [Simulation] 运行初始 Gem5 仿真..."
-    python3 $SCRIPT_INIT --max_workers $WORKERS --n_samples $INIT_SAMPLES --workload $WORKLOAD
+    python3 $SCRIPT_INIT --max_workers $WORKERS --n_samples $INIT_SAMPLES --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Init Simulation"
 
     echo "2️⃣  [Power] 运行 McPAT 计算功耗..."
-    python3 $SCRIPT_POWER --workload $WORKLOAD --max_runs $INIT_SAMPLES --workers $WORKERS
+    python3 $SCRIPT_POWER --workload $WORKLOAD --max_runs $INIT_SAMPLES --workers $WORKERS --experiment_tag $EXP_TAG
     check_error "Init Power"
 
     echo "3️⃣  [Extract] 提取指标..."
-    python3 $SCRIPT_EXTRACT --workload $WORKLOAD
+    python3 $SCRIPT_EXTRACT --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Init Extract"
 
     echo "4️⃣  [Dataset] 生成初始数据集..."
-    python3 $SCRIPT_DATASET --workload $WORKLOAD
+    python3 $SCRIPT_DATASET --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Init Dataset"
 
     echo "5️⃣  [Surrogate] 训练初始代理模型..."
-    python3 $SCRIPT_TRAIN --workload $WORKLOAD
+    python3 $SCRIPT_TRAIN --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Init Train"
     
     # 初始化流程走完，总数即为参数设定的初始数
@@ -126,7 +130,7 @@ T_END_INIT=$(date +%s)
 ELAPSED_INIT=$((T_END_INIT - T_START_INIT))
 
 echo "📊 [Statistics] 计算初始化阶段帕累托指标..."
-python3 $SCRIPT_PARETO --workload $WORKLOAD --stage "Init" --elapsed_time $ELAPSED_INIT
+python3 $SCRIPT_PARETO --workload $WORKLOAD --stage "Init" --elapsed_time $ELAPSED_INIT --experiment_tag $EXP_TAG
 # ========================================================
 # 阶段 2: 迭代循环
 # ========================================================
@@ -140,7 +144,7 @@ do
     echo "🔹 [Loop-Sim] 获取推荐点并运行仿真..."
     
     # ✅ [修正] 添加 --n_samples 参数
-    python3 $SCRIPT_RECOMMEND --workers $WORKERS --workload $WORKLOAD --n_samples $BATCH_SIZE
+    python3 $SCRIPT_RECOMMEND --workers $WORKERS --workload $WORKLOAD --n_samples $BATCH_SIZE --experiment_tag $EXP_TAG
     
     check_error "Loop Recommendation"
 
@@ -153,10 +157,6 @@ do
     # 查找 result 目录下所有 run_ 数字目录，取最大值
     # 注意：需确保 RESULT_DIR_BASE 路径正确，如果脚本在其他位置运行，可能需要调整 cd 命令
     # 这里我们假设脚本和结果在同一文件系统下，直接操作
-    
-    # 临时切换目录去操作文件，或者直接使用绝对路径
-    # 为了安全，这里使用简单的 ls 逻辑 (假设在当前目录运行或者路径已知)
-    # 实际上由于 python 脚本中写死了绝对路径，我们这里也尽量用绝对路径操作
     
     cd $RESULT_DIR_BASE || { echo "❌ 无法进入结果目录 $RESULT_DIR_BASE"; exit 1; }
     
@@ -204,27 +204,27 @@ do
 
     # --- Step 6.3: 运行 McPAT ---
     echo "🔹 [Loop-Power] 计算新样本功耗..."
-    python3 $SCRIPT_POWER --workload $WORKLOAD --max_runs $CURRENT_TOTAL --workers $WORKERS
+    python3 $SCRIPT_POWER --workload $WORKLOAD --max_runs $CURRENT_TOTAL --workers $WORKERS --experiment_tag $EXP_TAG
     check_error "Loop Power"
 
     # --- Step 6.4: 提取与更新数据集 ---
     echo "🔹 [Loop-Extract] 更新数据集..."
-    python3 $SCRIPT_EXTRACT --workload $WORKLOAD
+    python3 $SCRIPT_EXTRACT --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Loop Extract"
     
-    python3 $SCRIPT_DATASET --workload $WORKLOAD
+    python3 $SCRIPT_DATASET --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Loop Dataset"
 
     # --- Step 6.5: 重新训练模型 ---
     echo "🔹 [Loop-Train] 微调代理模型..."
-    python3 $SCRIPT_TRAIN --workload $WORKLOAD
+    python3 $SCRIPT_TRAIN --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Loop Train"
     # 循环结束计时与统计
     T_END_LOOP=$(date +%s)
     ELAPSED_LOOP=$((T_END_LOOP - T_START_LOOP))
     
     echo "📊 [Statistics] 计算第 $i 轮帕累托指标..."
-    python3 $SCRIPT_PARETO --workload $WORKLOAD --stage "Iter_$i" --elapsed_time $ELAPSED_LOOP
+    python3 $SCRIPT_PARETO --workload $WORKLOAD --stage "Iter_$i" --elapsed_time $ELAPSED_LOOP --experiment_tag $EXP_TAG
 done
 
 echo "========================================================"

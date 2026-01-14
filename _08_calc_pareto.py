@@ -11,11 +11,14 @@ def main():
     parser.add_argument("--workload", type=str, required=True, help="Workload name")
     parser.add_argument("--stage", type=str, required=True, help="Current stage (e.g., 'Init', 'Iter_1')")
     parser.add_argument("--elapsed_time", type=float, default=0.0, help="Time spent in this stage (seconds)")
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
+
     args = parser.parse_args()
 
     workload = args.workload
+    tag = args.experiment_tag
     # 路径配置 (需与之前的脚本保持一致)
-    base_dir = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/ORt"
+    base_dir = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/{tag}"
     metrics_csv = os.path.join(base_dir, "metrics_summary.csv")
     log_file = os.path.join(base_dir, "pareto_history.csv")
 

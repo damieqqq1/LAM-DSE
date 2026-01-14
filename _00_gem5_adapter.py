@@ -24,11 +24,17 @@ ROOT_OUTPUT_DIR = "/home/zhoushijun/sim/gem5/m5out/poly_sim"
 
 # 默认值 (为了兼容旧代码调用，虽然会被 run_all 覆盖)
 CURRENT_WORKLOAD = "atax"
+CURRENT_EXP_TAG = "ORt"  # 新增默认值
 
 def set_workload(workload_name):
     """供外部脚本调用以设置全局负载"""
     global CURRENT_WORKLOAD
     CURRENT_WORKLOAD = workload_name
+
+def set_experiment_tag(exp_tag):
+    """供外部脚本调用以设置全局实验标签"""
+    global CURRENT_EXP_TAG
+    CURRENT_EXP_TAG = exp_tag
 
 def get_paths(workload_name):
     if workload_name not in BENCHMARK_MAP:
@@ -36,9 +42,9 @@ def get_paths(workload_name):
         
     rel_path = BENCHMARK_MAP[workload_name]
     bench_path = os.path.join(ROOT_POLY_DIR, rel_path)
-    output_base = os.path.join(ROOT_OUTPUT_DIR, workload_name, "ORt")
+    # 修改: 使用 CURRENT_EXP_TAG 替代硬编码的 "ORt"
+    output_base = os.path.join(ROOT_OUTPUT_DIR, workload_name, CURRENT_EXP_TAG)
     return bench_path, output_base
-
 
 def run_gem5_cmd(config, output_dir):
     """
@@ -58,7 +64,7 @@ def run_gem5_cmd(config, output_dir):
         GEM5_BINARY, SCRIPT_PATH,
         f"--cmd={bench_path}", 
         "--cpu-type=DerivO3CPU", "--caches", "--l2cache", "--mem-size=8GB",
-        "--maxinsts=100000000",
+        "--maxinsts=500000000",
         f"--benchmark_stdout={stdout_file}",
         f"--benchmark_stderr={stderr_file}",
         # 固定 L2 参数

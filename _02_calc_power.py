@@ -91,9 +91,11 @@ if __name__ == "__main__":
     parser.add_argument("--workload", type=str, default="atax", help="Workload name") # 新增
     parser.add_argument("--max_runs", type=int, default=2000, help="Max run ID to scan")
     parser.add_argument("--workers", type=int, default=64, help="Number of threads")
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
     args = parser.parse_args()
+    
     # 动态构建路径
-    coremark_base_dir = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{args.workload}/ORt"
+    coremark_base_dir = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{args.workload}/{args.experiment_tag}"
     
     print(f"\n=== Processing CoreMark base directory: {coremark_base_dir} ===")
     

@@ -86,15 +86,16 @@ class MultitaskGPModel(gpytorch.models.ExactGP, GPyTorchModel):
 def train_model():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workload", type=str, required=True, help="Workload name")
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
     args = parser.parse_args()
     
     workload = args.workload
-    DATASET_PATH = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/ORt/{workload}.txt"
+    tag = args.experiment_tag
+    DATASET_PATH = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/{tag}/{workload}.txt"
     # 模型路径带上 workload 前缀
-    MODEL_DIR = "surrogate_model"
+    MODEL_DIR = f"surrogate_model/{workload}/{tag}"
     os.makedirs(MODEL_DIR, exist_ok=True)
-    MODEL_PATH = os.path.join(MODEL_DIR, f"{workload}_multitask_dkl_gp_linear.pth")
-
+    MODEL_PATH = os.path.join(MODEL_DIR, f"multitask_dkl_gp_linear.pth")
     train_x, train_y = load_data(DATASET_PATH)
     
     if train_x is None or len(train_x) == 0:
@@ -125,7 +126,7 @@ def train_model():
         output = model(train_x)
         loss = -mll(output, train_y)
         loss.backward()
-        if (i+1) % 100 == 0:
+        if (i+1) % 50 == 0:
             print(f'Iter {i+1}/{training_iter} - Loss: {loss.item():.3f}')
         optimizer.step()
 

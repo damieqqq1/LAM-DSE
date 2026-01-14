@@ -53,6 +53,27 @@ def extract_configs(base_dir, output_dir):
                 record[k.strip()] = v.strip()
         records.append(record)
     df = pd.DataFrame(records)
+    # ------------------ [修改开始] ------------------
+    # 定义期望的列顺序
+    desired_order = [
+        "run", "program_id", "cpu-clock", "fetchWidth", "decodeWidth", "renameWidth", 
+        "dispatchWidth", "issueWidth", "wbWidth", "commitWidth", "fetchBufferSize",
+        "fetchQueueSize", "branchPred_type", "branchPred_globalPredictorSize", 
+        "branchPred_choicePredictorSize", "branchPred_ras_numEntries", 
+        "branchPred_btb_numEntries", "numROBEntries", "numPhysIntRegs", 
+        "numPhysFloatRegs", "numIQEntries", "LQEntries", "SQEntries", "IntALU", 
+        "IntMultDiv", "FpALU", "FpMultDiv", "cacheline_size", "l1i_size", 
+        "l1i_assoc", "l1d_size", "l1d_assoc", "l2_size", "l2_assoc"
+    ]
+    
+    # 筛选出 DataFrame 中实际存在的列，按照 desired_order 排序
+    # 这样可以防止因某些列缺失导致报错，同时保留不在列表中的额外列（如果有的话）放在最后
+    existing_cols = [c for c in desired_order if c in df.columns]
+    remaining_cols = [c for c in df.columns if c not in existing_cols]
+    
+    # 应用新的列顺序
+    df = df[existing_cols + remaining_cols]
+    # ------------------ [修改结束] ------------------
     out_csv = os.path.join(output_dir, "config_summary.csv")
     df.to_csv(out_csv, index=False)
     print(f"✅ 配置信息保存到 {out_csv}")
@@ -124,12 +145,14 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--workload", type=str, default="atax")
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
     args = parser.parse_args()
 
     dataset_name = args.workload # 使用参数
+    tag = args.experiment_tag
     
-    BASE_DIR = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{dataset_name}/ORt"
-    OUTPUT_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{dataset_name}/ORt"
+    BASE_DIR = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{dataset_name}/{tag}"
+    OUTPUT_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{dataset_name}/{tag}"
     if not os.path.exists(OUTPUT_DIR):
         print(f"📁 创建输出目录: {OUTPUT_DIR}")
         os.makedirs(OUTPUT_DIR, exist_ok=True)

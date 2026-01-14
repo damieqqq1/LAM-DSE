@@ -22,7 +22,7 @@ def get_design_space_config():
     以确保生成的向量与训练数据的特征对齐。
     """
     design_space = {
-        "cpu-clock": ["1GHz", "1.5GHz", "2GHz", "2.5GHz", "3GHz"],#3——>5
+        "cpu-clock": ["1GHz", "1.5GHz", "2GHz", "2.5GHz", "3GHz"],
         "pipelineWidth": [4, 6, 8],          
         "fetchBufferSize": [16],
         "fetchQueueSize": [32],
@@ -333,6 +333,7 @@ def main():
     parser.add_argument("--workload", type=str, default="atax", help="Workload name") 
     parser.add_argument("--max_workers", type=int, default=16, help="并行进程数")
     parser.add_argument("--n_samples", type=int, default=16, help="生成的设计点数量")
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
     args = parser.parse_args()
     # [新增] 预先生成并缓存全空间
     print("------------------------------------------------")
@@ -344,15 +345,16 @@ def main():
     print("------------------------------------------------")
 
     # 1. 生成配置
-    config_pool = generate_lhs_config_pool(args.n_samples)
+    #config_pool = generate_lhs_config_pool(args.n_samples,seed=42) # 旧 LHS 方法
     #config_pool = generate_random_config_pool(args.n_samples) # 新 Random 方法
+    config_pool = generate_config_pool(args.n_samples)
     print(f"[INFO] Config pool generated: {len(config_pool)} configs")
 
     # ==========================================
     # 先设置 adapter 的 workload
     # ==========================================
     gem5_adapter.set_workload(args.workload)
-
+    gem5_adapter.set_experiment_tag(args.experiment_tag)
     # 2. 获取已完成的任务
     completed_ids = gem5_adapter.get_completed_samples()
     print(f"[INFO] 已检测到 {len([i for i in completed_ids if i < args.n_samples])} 个样本已完成，将跳过。")

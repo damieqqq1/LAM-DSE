@@ -100,12 +100,13 @@ def convert_to_gem5_config(bo_config_series):
 # ==========================
 # 4. 主流程
 # ==========================
-def run_recommended_simulations(workload, max_workers=8, top_k=15): # <--- 新增 top_k 参数
-    # 动态路径配置
-    DATA_PATH = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/ORt/{workload}.txt"
-    MODEL_PATH = f"surrogate_model/{workload}_multitask_dkl_gp_linear.pth"
-    OUTPUT_BASE = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{workload}/ORt"
-
+def run_recommended_simulations(workload, experiment_tag="ORt", max_workers=8, top_k=15): # 新增 tag 参数
+    # 动态路径配置 (修改)
+    DATA_PATH = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/{experiment_tag}/{workload}.txt"
+    # 模型路径需与 _05 中保持一致
+    MODEL_PATH = f"surrogate_model/{workload}/{experiment_tag}/multitask_dkl_gp_linear.pth"
+    # 输出路径
+    OUTPUT_BASE = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{workload}/{experiment_tag}"
     print("="*60)
     print(f"🚀 Step 1: 加载代理模型并获取推荐点 [{workload}]...")
     print("="*60)
@@ -165,7 +166,8 @@ def run_recommended_simulations(workload, max_workers=8, top_k=15): # <--- 新�
     print("="*60)
     print(f"🚀 Step 2: 并行运行 Gem5 仿真 (Workers={max_workers})...")
     print("="*60)
-    
+
+    gem5_adapter.set_experiment_tag(experiment_tag)
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
         futures = {}
         for run_id_str, cfg, score in tasks:
@@ -186,13 +188,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run recommended design points")
     parser.add_argument("--workers", type=int, default=16, help="Parallel workers")
     parser.add_argument("--workload", type=str, required=True, help="Workload name")
-    # ✅ [新增] 接收样本数量参数
+    parser.add_argument("--experiment_tag", type=str, default="ORt", help="Experiment directory tag")
     parser.add_argument("--n_samples", type=int, default=15, help="Number of samples per iteration") 
     args = parser.parse_args()
     
     # ✅ [修正] 传递参数
     run_recommended_simulations(
         workload=args.workload, 
+        experiment_tag=args.experiment_tag,
         max_workers=args.workers,
         top_k=args.n_samples
     )
