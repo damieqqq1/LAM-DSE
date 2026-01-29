@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+
+# Data/cache
+design_space_full/
+*.parquet
+
+# Results/outputs (按需调整)
+logs/
+*.log
+
+# Model artifacts
+surrogate_model/
