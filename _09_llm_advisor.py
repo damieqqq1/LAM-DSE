@@ -14,6 +14,7 @@ from Function import paretoFront # 复用帕累托计算函数
 API_KEY = os.getenv("LLM_API_KEY", "sk-xxxx") 
 API_BASE = os.getenv("LLM_API_BASE", "https://api.deepseek.com/v1") 
 MODEL_NAME = os.getenv("LLM_MODEL", "deepseek-chat") 
+MAX_RETRIES = 3  # 最大重试次数
 
 client = OpenAI(api_key=API_KEY, base_url=API_BASE)
 
@@ -22,36 +23,56 @@ def get_design_space_str():
     ds = config_source.get_design_space_config()
     return json.dumps(ds, indent=2)
 
+def get_design_space_str():
+    ds = config_source.get_design_space_config()
+    return json.dumps(ds, indent=2)
+
 def snap_to_design_space(llm_config, design_space):
     """
     核心防御机制：将 LLM 的输出吸附到最近的合法离散值
+    吸附并记录 Raw vs Snapped
     """
     valid_config = {}
+    changes_log = [] # 用于记录被修改的参数
+
     for key, valid_options in design_space.items():
-        # 如果 LLM 漏了某个参数，随机补一个 (或者取默认值)
+        # 1. 缺失处理
         if key not in llm_config:
+            # 默认取第一个，或者随机
             valid_config[key] = valid_options[0]
             continue
             
         val = llm_config[key]
+        snapped_val = val
         
-        # 1. 精确匹配
+        # 2. 吸附逻辑
         if val in valid_options:
             valid_config[key] = val
         else:
-            # 2. 数字类型：找数值最接近的
+            # 数字类型：找最近
             if isinstance(valid_options[0], (int, float)):
                 try:
-                    # 类型转换防止字符串数字
                     val_float = float(val)
                     closest = min(valid_options, key=lambda x: abs(float(x) - val_float))
-                    valid_config[key] = closest
+                    snapped_val = closest
                 except:
-                    valid_config[key] = valid_options[0]
-            # 3. 字符串类型：非法则取第一个默认值 (可扩展 Levenshtein 距离)
+                    snapped_val = valid_options[0]
+            # 字符串类型：非法则默认
             else:
-                valid_config[key] = valid_options[0]
-                
+                snapped_val = valid_options[0]
+            
+            valid_config[key] = snapped_val
+            
+            # 记录差异
+            if str(val) != str(snapped_val):
+                changes_log.append(f"{key}: {val} -> {snapped_val}")
+
+    # 打印日志 (仅当有修改时，或者你可以选择总是打印)
+    if changes_log:
+        print(f"   ⚠️ [Snap Log] Replaced invalid values:")
+        for log in changes_log:
+            print(f"      - {log}")
+            
     return valid_config
 
 def get_history_context(csv_path, n_examples=5):
@@ -117,15 +138,11 @@ def get_history_context(csv_path, n_examples=5):
     return good_examples, bad_examples
 
 def propose_configurations(workload, n_candidates, csv_path):
-    """
-    主入口：调用 LLM 生成 n_candidates 个配置
-    """
     print(f"🤖 [LLM Advisor] 正在思考 (Target: {n_candidates} samples)...")
     
     design_space = config_source.get_design_space_config()
     good_ex, bad_ex = get_history_context(csv_path)
     
-    # 构建 Prompt
     system_prompt = "You are an expert CPU architect optimizing for minimal CPI and Power."
     user_prompt = f"""
     Task: Recommend {n_candidates} new CPU configurations for workload '{workload}'.
@@ -143,33 +160,43 @@ def propose_configurations(workload, n_candidates, csv_path):
     Example: {{ "recommendations": [ {{ "cpu-clock": "2GHz", ... }}, ... ] }}
     """
     
-    try:
-        response = client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            response_format={ "type": "json_object" }, # 强制 JSON 模式 (如果模型支持)
-            temperature=0.8 # 稍微高一点，鼓励探索
-        )
-        
-        content = response.choices[0].message.content
-        data = json.loads(content)
-        raw_list = data.get("recommendations", [])
-        
-        # 后处理：吸附到合法空间
-        final_list = []
-        for raw_cfg in raw_list:
-            snapped = snap_to_design_space(raw_cfg, design_space)
-            final_list.append(snapped)
+    # === 增加重试机制 (Fix Risk 5) ===
+    for attempt in range(MAX_RETRIES):
+        try:
+            print(f"   -> API Call Attempt {attempt + 1}/{MAX_RETRIES}...")
+            response = client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                response_format={ "type": "json_object" },
+                temperature=0.8
+            )
             
-        print(f"🤖 [LLM Advisor] 成功生成 {len(final_list)} 个配置。")
-        return final_list[:n_candidates]
-        
-    except Exception as e:
-        print(f"❌ [LLM Advisor] 调用失败: {e}")
-        return []
+            content = response.choices[0].message.content
+            data = json.loads(content)
+            raw_list = data.get("recommendations", [])
+            
+            if not raw_list:
+                print("   ⚠️ LLM 返回了空列表，重试...")
+                continue
+
+            final_list = []
+            for raw_cfg in raw_list:
+                # 调用带日志的吸附函数
+                snapped = snap_to_design_space(raw_cfg, design_space)
+                final_list.append(snapped)
+                
+            print(f"🤖 [LLM Advisor] 成功生成 {len(final_list)} 个配置。")
+            return final_list[:n_candidates]
+            
+        except Exception as e:
+            print(f"❌ [LLM Advisor] Error (Attempt {attempt+1}): {e}")
+            time.sleep(2) # 失败后冷却 2 秒
+
+    print("❌ [LLM Advisor] 达到最大重试次数，放弃本次 LLM 推荐，回退到纯 EHVI。")
+    return [] # 返回空，触发降级逻辑
 
 if __name__ == "__main__":
     # 测试代码
