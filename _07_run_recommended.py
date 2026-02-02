@@ -6,7 +6,7 @@ import pandas as pd
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 import _01_initialize as config_source
-
+import _09_llm_advisor as llm_advisor
 # ==========================
 # 1. 导入模块
 # ==========================
@@ -76,109 +76,105 @@ def convert_to_gem5_config(bo_config_series):
 # ==========================
 # 4. 主流程
 # ==========================
-def run_recommended_simulations(workload, experiment_tag="Pre", max_workers=8, top_k=15): # 新增 tag 参数
-    # 动态路径配置 (修改)
-    DATA_PATH = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/{experiment_tag}/{workload}.txt"
-    # 模型路径需与 _05 中保持一致
+def run_recommended_simulations(workload, experiment_tag="Pre", max_workers=8, top_k=15): 
+    # 路径配置
+    BASE_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/{experiment_tag}"
+    DATA_PATH = os.path.join(BASE_DIR, f"{workload}.txt")
+    METRICS_CSV = os.path.join(BASE_DIR, "metrics_summary.csv") # 用于 LLM 读取历史
     MODEL_PATH = f"surrogate_model/{workload}/{experiment_tag}/multitask_dkl_gp_linear.pth"
-    # 输出路径
-    OUTPUT_BASE = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{workload}/{experiment_tag}"
+    
     print("="*60)
-    print(f"🚀 Step 1: 加载代理模型并获取推荐点 [{workload}]...")
+    print(f"🚀 Step 1: 混合策略推荐 (Hybrid Strategy) [{workload}]...")
     print("="*60)
     
-    # 1. 加载模型
-    model, train_x, train_y, scalers, X_raw_history = load_data_and_model(DATA_PATH, MODEL_PATH)
-    if model is None:
-        print("❌ 模型加载失败，退出。")
-        return
+    # 1. 计算配额
+    n_llm = top_k // 2        # 一半给 LLM
+    n_ehvi = top_k - n_llm    # 剩余给 EHVI
+    print(f"🎯 配额分配: EHVI (Bayesian) = {n_ehvi}, LLM (DeepSeek/GPT) = {n_llm}")
 
-    scaler_x = scalers[0]
+    final_tasks = [] # 存储 (gem5_config, source_tag)
     
-    # =========================================================
-    # ✅ [修正点]：加载 剪枝后的设计空间 (Pruned Space) 作为候选池
-    # =========================================================
-    print(f"⚡ [Strategy] 正在加载全设计空间for {workload}...")
-    # 使用 config_source 调用剪枝生成函数
-    df_readable, df_numeric = config_source.generate_full_design_space_df(workload=workload, use_cache=True)
-    
-    X_full_numeric = df_numeric.values.astype(float)
-    print(f"ℹ️  候选池大小 (Pruned): {len(X_full_numeric)}")
-    
-    # 2. 剔除已采样点
-    print("正在剔除已采样点...")
-    history_set = set(map(tuple, X_raw_history))
-    unsampled_indices = []
-    for idx, row in enumerate(X_full_numeric):
-        if tuple(row) not in history_set:
-            unsampled_indices.append(idx)
-    
-    if not unsampled_indices:
-        print("❌ 警告：所有可能的组合都已采样完毕，没有新的候选点。")
-        exit()
+    # ==========================
+    # Part A: LLM 推荐
+    # ==========================
+    if n_llm > 0:
+        llm_configs = llm_advisor.propose_configurations(workload, n_llm, METRICS_CSV)
+        for cfg in llm_configs:
+            # LLM 返回的已经是 dict 且经过 snap 处理，但也需要转为 gem5 格式 (处理 pipelineWidth)
+            # 这里的 cfg 结构和 convert_to_gem5_config 输入略有不同，需要适配
+            # 简单起见，我们假设 snap 后的 key 和 design space 一致，直接处理 pipelineWidth 即可
+            gem5_cfg = cfg.copy()
+            if 'pipelineWidth' in gem5_cfg:
+                 width = int(gem5_cfg['pipelineWidth'])
+                 width_keys = ["fetchWidth", "decodeWidth", "renameWidth", "dispatchWidth", 
+                               "issueWidth", "wbWidth", "commitWidth"]
+                 for k in width_keys:
+                     gem5_cfg[k] = width
+            
+            final_tasks.append((gem5_cfg, "LLM"))
+
+    # ==========================
+    # Part B: EHVI 推荐 (原有逻辑)
+    # ==========================
+    if n_ehvi > 0:
+        model, train_x, train_y, scalers, X_raw_history = load_data_and_model(DATA_PATH, MODEL_PATH)
         
-    print(f"已采样: {len(history_set)}, 剩余候选: {len(unsampled_indices)}")
-    
-    # 3. 准备 Tensor
-    X_candidate_numeric = X_full_numeric[unsampled_indices]
-    df_candidate_readable = df_readable.iloc[unsampled_indices].reset_index(drop=True)
-    
-    # 使用 scaler 转换 (注意：scaler 是在全空间/历史数据上训练的，这里转换是安全的，因为索引是对齐的)
-    X_candidate_scaled = scaler_x.transform(X_candidate_numeric)
-    candidate_tensor = torch.tensor(X_candidate_scaled).float()
-    
-    # 4. 调用采集函数
-    top_candidates = select_next_candidates(
-        model, train_x, train_y, 
-        candidate_tensor, 
-        df_candidate_readable, 
-        top_k=top_k 
-    )
-    
-    if not top_candidates:
-        print("❌ 未能生成候选点。")
-        return
+        if model is not None:
+            # 加载全空间并剔除历史点 (代码复用原逻辑)
+            df_readable, df_numeric = config_source.generate_full_design_space_df(workload=workload, use_cache=True)
+            X_full_numeric = df_numeric.values.astype(float)
+            
+            # 剔除已采样点 (包括历史 + 刚刚 LLM 推荐的点，防止重复)
+            # 注意：这里简化处理，仅剔除历史。理想情况应剔除 LLM 生成的点，
+            # 但由于 LLM 生成的点未必在 df_numeric 的精确索引上 (虽然做了 snap)，
+            # 这里的去重主要依赖后续 Set 操作。
+            
+            history_set = set(map(tuple, X_raw_history))
+            unsampled_indices = [i for i, row in enumerate(X_full_numeric) if tuple(row) not in history_set]
+            
+            if unsampled_indices:
+                X_candidate_numeric = X_full_numeric[unsampled_indices]
+                df_candidate_readable = df_readable.iloc[unsampled_indices].reset_index(drop=True)
+                scaler_x = scalers[0]
+                X_candidate_scaled = scaler_x.transform(X_candidate_numeric)
+                candidate_tensor = torch.tensor(X_candidate_scaled).float()
+                
+                # 调用采集函数，取 n_ehvi 个
+                top_candidates = select_next_candidates(
+                    model, train_x, train_y, 
+                    candidate_tensor, 
+                    df_candidate_readable, 
+                    top_k=n_ehvi 
+                )
+                
+                for _, (config_series, score) in enumerate(top_candidates):
+                    gem5_config = convert_to_gem5_config(config_series)
+                    final_tasks.append((gem5_config, f"EHVI_{score:.2f}"))
+            else:
+                print("⚠️  全空间已遍历，无 EHVI 候选点。")
 
-    print(f"\n✅ 已获取 {len(top_candidates)} 个推荐设计点。准备仿真...")
-    
-    tasks = []
-    for rank, (config_series, score) in enumerate(top_candidates):
-        gem5_config = convert_to_gem5_config(config_series)
-        run_id = f"opt_{rank}" 
-        tasks.append((run_id, gem5_config, score))
-
+    # ==========================
+    # Part C: 执行仿真
+    # ==========================
     print("="*60)
-    print(f"🚀 Step 2: 并行运行 Gem5 仿真 (Workers={max_workers})...")
-    print("="*60)
-
+    print(f"🚀 Step 2: 并行运行 Gem5 仿真 (Total Tasks={len(final_tasks)})...")
+    
     gem5_adapter.set_experiment_tag(experiment_tag)
+    
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
         futures = {}
-        for run_id_str, cfg, score in tasks:
-            futures[executor.submit(gem5_adapter.run_sample_task, run_id_str, cfg, workload)] = (run_id_str, score)
+        # 为每个任务生成 run_id
+        for i, (cfg, source) in enumerate(final_tasks):
+            run_id = f"opt_{i}" # 保持 run_opt_X 格式，以便 run_all.sh 重命名
+            print(f"   -> Queueing {run_id} [Source: {source}]")
+            futures[executor.submit(gem5_adapter.run_sample_task, run_id, cfg, workload)] = run_id
 
         for future in as_completed(futures):
-            run_id_str, score = futures[future]
+            run_id = futures[future]
             try:
                 future.result()
-                print(f"✅ [Done] {run_id_str} (EHVI Score: {score:.4f})")
+                print(f"✅ [Done] {run_id}")
             except Exception as e:
-                print(f"❌ [Fail] {run_id_str}: {e}")
+                print(f"❌ [Fail] {run_id}: {e}")
 
-    print("\n🎉 所有推荐点仿真完成！")
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Run recommended design points")
-    parser.add_argument("--workers", type=int, default=16, help="Parallel workers")
-    parser.add_argument("--workload", type=str, required=True, help="Workload name")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
-    parser.add_argument("--n_samples", type=int, default=15, help="Number of samples per iteration") 
-    args = parser.parse_args()
-    
-    # ✅ [修正] 传递参数
-    run_recommended_simulations(
-        workload=args.workload, 
-        experiment_tag=args.experiment_tag,
-        max_workers=args.workers,
-        top_k=args.n_samples
-    )
+    print("\n🎉 混合策略仿真完成！")

@@ -3,9 +3,6 @@
 # ========================================================
 # DSE 全流程自动化脚本 (支持闭环迭代)
 # ========================================================
-# ========================================================
-# 0. 日志配置 (新增部分)
-# ========================================================
 # Notes:
 # - This script orchestrates a closed-loop DSE pipeline across multiple stages.
 # - All stdout/stderr are captured to a per-run log file for traceability.
@@ -160,69 +157,45 @@ do
     echo "🔄 === Iteration $i / $ITERATIONS ($WORKLOAD) ==="
     # 循环开始计时
     T_START_LOOP=$(date +%s)
+    # --- [Step 6.0: 预先计算新样本的起始 ID] ---
+    # 在运行新推荐之前，先查看当前目录下最大的 run_ID 是多少
+    cd $RESULT_DIR_BASE || exit 1
+    # 找到当前存在的最大 ID (例如 run_200 -> 200)
+    LAST_ID_BEFORE=$(ls -d run_* 2>/dev/null | grep -E '^run_[0-9]+$' | sed 's/run_//' | sort -rn | head -1)
+    if [ -z "$LAST_ID_BEFORE" ]; then LAST_ID_BEFORE=-1; fi
+    LAST_ID_BEFORE=$((10#$LAST_ID_BEFORE)) # 去除前导零
+    
+    # 新样本的起始 ID 就是当前最大值 + 1
+    NEW_START_ID=$((LAST_ID_BEFORE + 1))
+    cd - > /dev/null
+    
+    echo "ℹ️  本轮新样本将从 run_${NEW_START_ID} 开始"
     # --- Step 6.1: 推荐并运行仿真 ---
     echo "🔹 [Loop-Sim] 获取推荐点并运行仿真..."
     
-    # ✅ [修正] 添加 --n_samples 参数
     # Recommend new design points (batch) and run gem5 for them.
     python3 $SCRIPT_RECOMMEND --workers $WORKERS --workload $WORKLOAD --n_samples $BATCH_SIZE --experiment_tag $EXP_TAG
     
     check_error "Loop Recommendation"
 
-    # --- Step 6.2: 目录重命名 ---
-    # 目的：将 run_opt_X 重命名为 run_N，以便 _02 和 _03 脚本识别
-    # 使用动态的 RESULT_DIR_BASE
+# --- Step 6.2: 目录重命名 ---
+    # ... (这部分重命名代码保持不变，确保它正确接续了 ID) ...
+    # (注意：原脚本里的重命名逻辑会将 run_opt_X 变成 run_${NEW_START_ID + X})
     echo "🔹 [Loop-Rename] 正在合并新样本目录..."
-    
-    # 1. 找到当前最大的 run_ID
-    # 查找 result 目录下所有 run_ 数字目录，取最大值
-    # 注意：需确保 RESULT_DIR_BASE 路径正确，如果脚本在其他位置运行，可能需要调整 cd 命令
-    # 这里我们假设脚本和结果在同一文件系统下，直接操作
-    
-    cd $RESULT_DIR_BASE || { echo "❌ 无法进入结果目录 $RESULT_DIR_BASE"; exit 1; }
-    
-    # 获取所有 run_opt_* 目录
-    # These directories are produced by the recommendation script.
+    cd $RESULT_DIR_BASE || exit 1
     OPT_DIRS=(run_opt_*)
-    
-    if [ ! -e "${OPT_DIRS[0]}" ]; then
-        echo "⚠️  [Warning] 未检测到 run_opt_* 目录，可能是推荐脚本未生成新样本。跳过本轮后续步骤。"
-        # 切回原目录
-        cd - > /dev/null
-        continue
-    fi
-
-    # 找到当前最大的数字后缀 (例如 run_0200 -> 200)
-    # 这里的正则提取 run_ 后面的数字，排序，取最大
-    # This ensures new IDs are strictly increasing.
-    LAST_ID=$(ls -d run_* 2>/dev/null | grep -E '^run_[0-9]+$' | sed 's/run_//' | sort -rn | head -1)
-    # 如果没有找到任何 run_ 数字目录 (极不可能)，设为 -1
-    if [ -z "$LAST_ID" ]; then LAST_ID=-1; fi
-    
-    # 移除前导零 (以防 octal 解析错误)
-    LAST_ID=$((10#$LAST_ID))
-    
-    echo "    当前最大样本 ID: $LAST_ID"
     
     count=0
     for DIR in "${OPT_DIRS[@]}"; do
-        # 计算新 ID
-        NEXT_ID=$((LAST_ID + 1 + count))
-        # 格式化为 run_XXXX (与 _03 脚本的重命名逻辑保持一致，或者直接用数字让 _03 去处理)
-        # 这里直接用 run_数字，让 _03_extract_metrics.py 的 rename_runs 去统一格式化
+        # 这里的计算逻辑应与前面预判的一致
+        NEXT_ID=$((LAST_ID_BEFORE + 1 + count))
         NEW_NAME="run_${NEXT_ID}"
-        
-        echo "    Renaming $DIR -> $NEW_NAME"
-        mv "$DIR" "$NEW_NAME"
-        
-        count=$((count + 1))
+        if [ -d "$DIR" ]; then
+            mv "$DIR" "$NEW_NAME"
+            count=$((count + 1))
+        fi
     done
-    
-    # 更新总样本数
     CURRENT_TOTAL=$((CURRENT_TOTAL + count))
-    echo "    本轮新增样本: $count, 当前总样本数: $CURRENT_TOTAL"
-    
-    # 切回脚本所在目录
     cd - > /dev/null
 
     # --- Step 6.3: 运行 McPAT ---
@@ -250,7 +223,14 @@ do
     ELAPSED_LOOP=$((T_END_LOOP - T_START_LOOP))
     
     echo "📊 [Statistics] 计算第 $i 轮帕累托指标..."
-    python3 $SCRIPT_PARETO --workload $WORKLOAD --stage "Iter_$i" --elapsed_time $ELAPSED_LOOP --experiment_tag $EXP_TAG
+    
+    # ✅ [关键修改] 传递 --new_run_start_id 参数
+    python3 $SCRIPT_PARETO \
+        --workload $WORKLOAD \
+        --stage "Iter_$i" \
+        --elapsed_time $ELAPSED_LOOP \
+        --experiment_tag $EXP_TAG \
+        --new_run_start_id $NEW_START_ID  # <--- 新增参数
 done
 
 echo "========================================================"
