@@ -25,7 +25,7 @@ except ImportError:
 dataset_name = "atax"
 
 BASE_DIR = f"/home/zhoushijun/sim/gem5/m5out/poly_sim/{dataset_name}"
-OUTPUT_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{dataset_name}/Pre"
+OUTPUT_DIR = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{dataset_name}/Mixed_II"
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -196,7 +196,7 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--workload", type=str, default="atax")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
+    parser.add_argument("--experiment_tag", type=str, default="Mixed_II", help="Experiment directory tag")
     args = parser.parse_args()
 
     dataset_name = args.workload # 使用参数

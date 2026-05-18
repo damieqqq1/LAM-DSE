@@ -4,7 +4,7 @@ import os
 import sys
 
 # ==========================================
-# 核心算法 (源自 Function.py)
+# 核心算法 (源自 tool_pareto_utils.py)
 # ==========================================
 def dominates(p, q):
     """判断点p是否支配点q (最小化问题)"""
@@ -142,11 +142,11 @@ def main():
 if __name__ == "__main__":
     main()
 # 使用默认参考点 (8.0, 4.0)
-# python3 calc_hypervolume.py
+# python3 tool_calc_hypervolume.py
 
 # # 指定其他 CSV 文件
-# python3 calc_hypervolume.py --file /path/to/your/metrics_summary.csv
-# python3 calc_hypervolume.py --file /home/zhoushijun/framework_PolyBench/result/BoomExplorer/mvt/ORt_20260106_231659/metrics_summary.csv
+# python3 tool_calc_hypervolume.py --file /path/to/your/metrics_summary.csv
+# python3 tool_calc_hypervolume.py --file /home/zhoushijun/framework_PolyBench/result/BoomExplorer/mvt/Mixed_II_20260318_060823/metrics_summary.csv
 
 # # 指定自定义参考点
-# python3 calc_hypervolume.py --ref_cpi 10.0 --ref_power 5.0
+# python3 tool_calc_hypervolume.py --ref_cpi 10.0 --ref_power 5.0

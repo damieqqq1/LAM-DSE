@@ -135,8 +135,8 @@ def select_next_candidates(model, train_x, train_y, candidate_tensor, candidate_
     print(f"⏱️ EHVI 计算耗时: {time.time() - t_start:.2f} 秒")
 
     # 筛选 Top-K
-# =========================================================================
-    # [修改开始]：替换原本的全局 topk 逻辑，改为分层采样
+    # =========================================================================
+    # [修改开始]：替换原本的全局 topk 逻辑，改为分层采样 (加入轮询防截断机制)
     # =========================================================================
     print(f"✅ [Strategy] 正在进行基于 cpu-clock 的分层采样 (Top-{top_k})...")
 
@@ -156,48 +156,50 @@ def select_next_candidates(model, train_x, train_y, candidate_tensor, candidate_
         
         # 3. 计算每个组应分配的名额 (均匀分配)
         if num_groups > 0:
-            k_per_group = top_k // num_groups  # 基础分配，例如 15 // 5 = 3
+            k_per_group = top_k // num_groups  # 基础分配，例如 25 // 5 = 5
             print(f"      检测到 {num_groups} 个时钟分区，每组预分配: {k_per_group} 个")
 
-            # 4. 遍历每个分组，选取组内 EIPV 最高的点
+            temp_groups_items = []
+            
+            # 4. 遍历每个分组，选取组内 EIPV 最高的点并暂存
             for clock_val, group_data in groups:
-                # 组内按分数降序排列
                 sorted_group = group_data.sort_values(by='acq_score', ascending=False)
-                
-                # 选取前 k_per_group 个 (如果组内不够，就全选)
                 n_pick = min(k_per_group, len(sorted_group))
                 picks = sorted_group.head(n_pick)
                 
+                group_list = []
                 for _, row in picks.iterrows():
                     idx = int(row['original_idx'])
                     score = row['acq_score']
-                    final_candidates.append((candidate_df.iloc[idx], score))
-                    selected_indices.add(idx)
+                    group_list.append((candidate_df.iloc[idx], score, idx))
+                temp_groups_items.append(group_list)
+                
+            # --- 关键修正：采用 Round-Robin (轮询交替) 方式合并 ---
+            # 保证各个组的第 1 名先加入，然后是第 2 名... 防止被外部截断时某个组全军覆没
+            max_len = max([len(g) for g in temp_groups_items]) if temp_groups_items else 0
+            for i in range(max_len):
+                for g in temp_groups_items:
+                    if i < len(g):
+                        row_data, score, idx = g[i]
+                        final_candidates.append((row_data, score))
+                        selected_indices.add(idx)
     else:
         print("⚠️ 警告：未找到 'cpu-clock' 列，降级为全局 Top-K 选择。")
 
     # 5. 填充剩余名额 (Remainder)
-    # 可能是因为 top_k 不能整除，或者某些组样本不够
     num_needed = top_k - len(final_candidates)
     if num_needed > 0:
         print(f"      正在从全局候选池补充剩余 {num_needed} 个名额...")
-        # 排除已选的
         remaining_pool = pool_df[~pool_df['original_idx'].isin(selected_indices)]
-        # 全局排序
         remaining_sorted = remaining_pool.sort_values(by='acq_score', ascending=False)
-        # 选最好的补充
         fillers = remaining_sorted.head(num_needed)
         
         for _, row in fillers.iterrows():
             idx = int(row['original_idx'])
             score = row['acq_score']
             final_candidates.append((candidate_df.iloc[idx], score))
-
-    # 6. 最终按分数再次排序，方便展示
-    final_candidates.sort(key=lambda x: x[1], reverse=True)
     
     return final_candidates
-
 # ==========================
 # 主流程
 # ==========================

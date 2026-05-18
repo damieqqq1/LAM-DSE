@@ -1,18 +1,121 @@
-import pandas as pd
 import argparse
+import json
 import os
-import sys
+import tempfile
 import time
-# 引入你提供的 Function.py 中的函数
-from Function import paretoFront, calPHV
+
+import pandas as pd
+
+import _01_initialize as config_source
+from tool_pareto_utils import calPHV, paretoFront
+
+
+def _to_builtin(value, default=None):
+    if pd.isna(value):
+        return default
+    if hasattr(value, "item"):
+        value = value.item()
+    return value
+
+
+def _clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    required_cols = {"run", "CPI", "Power(W)"}
+    missing_cols = required_cols - set(df.columns)
+    if missing_cols:
+        raise ValueError(f"Missing required columns: {sorted(missing_cols)}")
+
+    total_before_clean = len(df)
+    cleaned = df.copy()
+    cleaned["run"] = cleaned["run"].astype(str).str.strip()
+    cleaned["CPI"] = pd.to_numeric(cleaned["CPI"], errors="coerce")
+    cleaned["Power(W)"] = pd.to_numeric(cleaned["Power(W)"], errors="coerce")
+
+    valid_run_mask = cleaned["run"].str.match(r"^run_\d+$", na=False)
+    dropped_invalid_run = int((~valid_run_mask).sum())
+    if dropped_invalid_run > 0:
+        print(f"⚠️ [Pareto Calc] Dropped {dropped_invalid_run} rows with invalid run format.")
+    cleaned = cleaned[valid_run_mask]
+
+    before_dropna = len(cleaned)
+    cleaned = cleaned.dropna(subset=["CPI", "Power(W)"]).copy()
+    dropped_invalid_metrics = before_dropna - len(cleaned)
+    if dropped_invalid_metrics > 0:
+        print(f"⚠️ [Pareto Calc] Dropped {dropped_invalid_metrics} rows with NaN/invalid CPI or Power.")
+
+    if cleaned.empty:
+        raise ValueError("No valid rows left after cleaning.")
+
+    print(f"✅ [Pareto Calc] Valid rows for Pareto analysis: {len(cleaned)} / {total_before_clean}")
+    return cleaned
+
+
+def _extract_details(df: pd.DataFrame, run_ids, sort_by_cpi=False):
+    details = []
+    ordered_keys = config_source.get_ordered_keys()
+
+    for rid in run_ids:
+        row = df[df["run"] == rid]
+        if row.empty:
+            continue
+
+        row = row.iloc[0]
+        item = {"run_id": rid}
+
+        for key in ordered_keys:
+            if key == "pipelineWidth":
+                if "fetchWidth" in row.index and pd.notna(row["fetchWidth"]):
+                    value = row["fetchWidth"]
+                else:
+                    value = row.get("pipelineWidth", 0)
+            else:
+                value = row.get(key, None)
+            item[key] = _to_builtin(value)
+
+        cpi_val = _to_builtin(row.get("CPI", None))
+        power_val = _to_builtin(row.get("Power(W)", None))
+        if cpi_val is None or power_val is None:
+            continue
+
+        item["Result"] = {
+            "CPI": round(float(cpi_val), 4),
+            "Power": round(float(power_val), 4),
+        }
+        details.append(item)
+
+    if sort_by_cpi and details:
+        details.sort(key=lambda x: x["Result"]["CPI"])
+
+    return details
+
+
+def _save_json_atomically(path: str, data: dict, base_dir: str):
+    tmp_path = None
+    try:
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            prefix="evolution_context_",
+            suffix=".json.tmp",
+            dir=base_dir,
+        )
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
 
 def main():
     parser = argparse.ArgumentParser(description="Calculate Pareto Metrics")
     parser.add_argument("--workload", type=str, required=True, help="Workload name")
     parser.add_argument("--stage", type=str, required=True, help="Current stage (e.g., 'Init', 'Iter_1')")
     parser.add_argument("--elapsed_time", type=float, default=0.0, help="Time spent in this stage (seconds)")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
-    # [新增] 接收新样本的起始 ID，用于区分新旧样本
+    parser.add_argument("--experiment_tag", type=str, default="Mixed_II", help="Experiment directory tag")
     parser.add_argument("--new_run_start_id", type=int, default=-1, help="The start ID of the new batch")
 
     args = parser.parse_args()
@@ -21,118 +124,129 @@ def main():
     tag = args.experiment_tag
     base_dir = f"/home/zhoushijun/framework_PolyBench/result/BoomExplorer/{workload}/{tag}"
     metrics_csv = os.path.join(base_dir, "metrics_summary.csv")
+    config_csv = os.path.join(base_dir, "config_summary.csv")
     log_file = os.path.join(base_dir, "pareto_history.csv")
+    evolution_json_path = os.path.join(base_dir, "evolution_context.json")
 
     if not os.path.exists(metrics_csv):
-        print(f"❌ [Pareto Calc] 找不到 {metrics_csv}")
+        print(f"❌ [Pareto Calc] Cannot find metrics file: {metrics_csv}")
         return
 
-    # 1. 加载数据
     try:
-        df = pd.read_csv(metrics_csv)
+        df_metrics = pd.read_csv(metrics_csv)
+        if os.path.exists(config_csv):
+            df_config = pd.read_csv(config_csv)
+            df = pd.merge(df_metrics, df_config, on="run", how="inner")
+        else:
+            print(f"⚠️ [Pareto Calc] Cannot find config file: {config_csv}; details may be incomplete.")
+            df = df_metrics
+
+        df = _clean_dataframe(df)
     except Exception as e:
-        print(f"❌ [Pareto Calc] 读取数据失败: {e}")
+        print(f"❌ [Pareto Calc] Failed to load/clean data: {e}")
         return
 
-    # 筛选有效数据
-    df = df.dropna(subset=['CPI', 'Power(W)'])
-    
-    if len(df) == 0:
-        print("⚠️ [Pareto Calc] 数据集为空")
-        return
+    points = df[["CPI", "Power(W)"]].values.tolist()
+    params = df["run"].tolist()
 
-    # 2. 准备数据进行帕累托计算
-    points = df[['CPI', 'Power(W)']].values.tolist()
-    params = df['run'].tolist()
-
-    # 3. 计算帕累托前沿
-    # p_params 包含了所有非支配解（帕累托前沿）的 run_id
     p_points, p_params = paretoFront(points, params)
-    
-    # 转换为集合方便查找
     pareto_set = set(p_params)
 
-    # =========================================================
-    # [新增逻辑] 统计 新/旧 配置的 保留/移除 情况
-    # =========================================================
     new_start_id = args.new_run_start_id
-    
-    old_kept = []      # 原有配置 - 被保留 (在 Pareto 前沿上)
-    old_removed = []   # 原有配置 - 被移除 (被支配)
-    new_kept = []      # 新配置 - 被保留 (进入 Pareto 前沿)
-    new_removed = []   # 新配置 - 被移除 (被支配)
+    old_kept_ids = []
+    old_removed_ids = []
+    new_kept_ids = []
+    new_removed_ids = []
 
-    # 只有在提供了有效 start_id 时才进行分类统计
     if new_start_id >= 0:
-        for idx, row in df.iterrows():
-            run_str = row['run'] # e.g., "run_123"
-            
-            # 提取数字 ID
+        for _, row in df.iterrows():
+            run_str = row["run"]
             try:
-                # 假设格式总是 run_XXXX 或 run_X
-                run_id = int(run_str.split('_')[-1])
-            except:
-                continue # 跳过无法解析的行
+                run_id = int(str(run_str).split("_")[-1])
+            except Exception:
+                continue
 
-            is_new_sample = (run_id >= new_start_id)
-            is_pareto = (run_str in pareto_set)
+            is_new_sample = run_id >= new_start_id
+            is_pareto = run_str in pareto_set
 
             if is_new_sample:
                 if is_pareto:
-                    new_kept.append(run_str)
+                    new_kept_ids.append(run_str)
                 else:
-                    new_removed.append(run_str)
+                    new_removed_ids.append(run_str)
             else:
-                # 旧样本
                 if is_pareto:
-                    old_kept.append(run_str)
+                    old_kept_ids.append(run_str)
                 else:
-                    old_removed.append(run_str)
+                    old_removed_ids.append(run_str)
 
-    # 4. 计算超体积 (PHV)
+    data_old_kept = _extract_details(df, old_kept_ids, sort_by_cpi=True)
+    data_old_removed = _extract_details(df, old_removed_ids)
+    data_new_kept = _extract_details(df, new_kept_ids, sort_by_cpi=True)
+    data_new_removed = _extract_details(df, new_removed_ids)
+
+    evolution_data = {
+        "stage": args.stage,
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+        "summary": {
+            "old_kept_count": len(old_kept_ids),
+            "old_removed_count": len(old_removed_ids),
+            "new_kept_count": len(new_kept_ids),
+            "new_removed_count": len(new_removed_ids),
+        },
+        "details": {
+            "old_kept": data_old_kept,
+            "old_removed": data_old_removed,
+            "new_kept": data_new_kept,
+            "new_removed": data_new_removed,
+        },
+    }
+
+    if new_start_id >= 0:
+        try:
+            _save_json_atomically(evolution_json_path, evolution_data, base_dir)
+            print(f"✅ [Context] Evolution context saved to: {evolution_json_path}")
+        except Exception as e:
+            print(f"❌ [Context] Failed to save evolution JSON: {e}")
+
     ref_point = (8.0, 4.0)
     phv = calPHV(p_points, ref_point)
 
-    # 5. 输出统计信息
-    print("="*60)
-    print(f"📊 [{args.stage}] 统计报告")
-    print(f"⏱️  本阶段耗时: {args.elapsed_time:.2f} s")
-    print(f"📦 超体积 (Hypervolume): {phv:.6f}")
+    print("=" * 60)
+    print(f"📊 [{args.stage}] Statistics")
+    print(f"⏱️  Elapsed time: {args.elapsed_time:.2f} s")
+    print(f"📦 Hypervolume: {phv:.6f}")
     print("-" * 30)
-    print(f"📈 帕累托前沿总数: {len(p_params)}")
-    
-    if new_start_id >= 0:
-        print("\n🔍 [进化分析 - Domination Analysis]")
-        print(f"   ✅ [Old Kept] 原有保留: {len(old_kept)} 个")
-        print(f"   ❌ [Old Rmv ] 原有淘汰: {len(old_removed)} 个 (被新/旧更优点支配)")
-        print(f"   🌟 [New Kept] 新增入选: {len(new_kept)} 个 (成功扩展前沿)")
-        print(f"   🗑️ [New Rmv ] 新增淘汰: {len(new_removed)} 个 (无效探索)")
-        
-        # 可选：打印具体的 ID (如果数量不多)
-        if len(new_kept) > 0:
-            print(f"       -> 新入选 ID: {', '.join(new_kept[:10])} ...")
-    
-    print("="*60)
+    print(f"📈 Pareto frontier size: {len(p_params)}")
 
-    # 6. 保存历史记录 (增加几列统计信息)
+    if new_start_id >= 0:
+        print("\n🔍 [Domination Analysis]")
+        print(f"   ✅ [Old Kept] {len(old_kept_ids)}")
+        print(f"   ❌ [Old Rmv ] {len(old_removed_ids)}")
+        print(f"   🌟 [New Kept] {len(new_kept_ids)}")
+        print(f"   🗑️ [New Rmv ] {len(new_removed_ids)}")
+        if len(new_kept_ids) > 0:
+            print(f"       -> IDs: {', '.join(new_kept_ids[:5])} ...")
+
+    print("=" * 60)
+
     write_header = not os.path.exists(log_file)
-    
-    with open(log_file, "a") as f:
-        # 修改 Header 以包含新的统计列
+    with open(log_file, "a", encoding="utf-8") as f:
         if write_header:
             f.write("stage,timestamp,elapsed_time,total_samples,pareto_count,phv,old_kept,old_rmv,new_kept,new_rmv\n")
-        
-        current_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-        
-        # 如果是 Init 阶段或未指定 ID，新旧统计填 0 或 N/A
-        n_ok = len(old_kept) if new_start_id >= 0 else 0
-        n_or = len(old_removed) if new_start_id >= 0 else 0
-        n_nk = len(new_kept) if new_start_id >= 0 else 0
-        n_nr = len(new_removed) if new_start_id >= 0 else 0
 
-        f.write(f"{args.stage},{current_time},{args.elapsed_time},{len(df)},{len(p_params)},{phv},{n_ok},{n_or},{n_nk},{n_nr}\n")
-    
-    print(f"✅ 帕累托统计已追加到 {log_file}")
+        current_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        n_ok = len(old_kept_ids) if new_start_id >= 0 else 0
+        n_or = len(old_removed_ids) if new_start_id >= 0 else 0
+        n_nk = len(new_kept_ids) if new_start_id >= 0 else 0
+        n_nr = len(new_removed_ids) if new_start_id >= 0 else 0
+
+        f.write(
+            f"{args.stage},{current_time},{args.elapsed_time},{len(df)},{len(p_params)},{phv},{n_ok},{n_or},{n_nk},{n_nr}\n"
+        )
+
+    print(f"✅ Pareto history appended to {log_file}")
+
 
 if __name__ == "__main__":
     main()

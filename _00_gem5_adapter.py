@@ -11,7 +11,10 @@ BENCHMARK_MAP = {
     "bicg": "linear-algebra/kernels/bicg/bicg",
     "mvt":  "linear-algebra/kernels/mvt/mvt",
     "gesummv": "linear-algebra/blas/gesummv/gesummv",
-    "correlation": "datamining/correlation/correlation"
+    "correlation": "datamining/correlation/correlation",
+    "deriche": "medley/deriche/deriche",
+    "nussinov": "medley/nussinov/nussinov",
+    "adi": "stencils/adi/adi",
     # 根据实际情况添加其他负载
 }
 GEM5_BINARY = "/home/zhoushijun/sim/gem5/build/X86/gem5.opt"
@@ -24,7 +27,7 @@ ROOT_OUTPUT_DIR = "/home/zhoushijun/sim/gem5/m5out/poly_sim"
 
 # 默认值 (为了兼容旧代码调用，虽然会被 run_all 覆盖)
 CURRENT_WORKLOAD = "atax"
-CURRENT_EXP_TAG = "Pre"  # 新增默认值
+CURRENT_EXP_TAG = "Mixed_II"  # 新增默认值
 
 def set_workload(workload_name):
     """供外部脚本调用以设置全局负载"""

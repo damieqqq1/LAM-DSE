@@ -461,7 +461,7 @@ def main():
     parser.add_argument("--workload", type=str, default="atax", help="Workload name") 
     parser.add_argument("--max_workers", type=int, default=16, help="并行进程数")
     parser.add_argument("--n_samples", type=int, default=16, help="生成的设计点数量")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
+    parser.add_argument("--experiment_tag", type=str, default="Mixed_II", help="Experiment directory tag")
     args = parser.parse_args()
     # [新增] 预先生成并缓存全空间
     print("------------------------------------------------")

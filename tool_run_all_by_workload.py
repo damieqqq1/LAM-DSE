@@ -9,14 +9,14 @@ from _00_gem5_adapter import BENCHMARK_MAP
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "Run run_all.sh sequentially for each workload in "
+            "Run tool_run_all.sh sequentially for each workload in "
             "_00_gem5_adapter.BENCHMARK_MAP."
         ),
         epilog=(
             "Example:\n"
-            "  python run_all_by_workload.py "
+            "  python tool_run_all_by_workload.py "
             "--workers 20 --init-samples 30 --iterations 20 --batch-size 20\n"
-            "  python run_all_by_workload.py --workloads atax bicg --shell wsl"
+            "  python tool_run_all_by_workload.py --workloads atax bicg --shell wsl"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -31,8 +31,8 @@ def parse_args():
     )
     parser.add_argument(
         "--script",
-        default="run_all.sh",
-        help="Path to run_all.sh (relative to this script).",
+        default="tool_run_all.sh",
+        help="Path to tool_run_all.sh (relative to this script).",
     )
     parser.add_argument(
         "--workloads",
@@ -73,7 +73,7 @@ def main():
             subprocess.run(cmd, cwd=script_dir, check=True)
         except subprocess.CalledProcessError as exc:
             print(
-                "Error: run_all.sh failed for "
+                "Error: tool_run_all.sh failed for "
                 f"{workload} (exit code {exc.returncode})"
             )
             return exc.returncode

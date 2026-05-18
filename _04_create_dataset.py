@@ -8,7 +8,7 @@ import _01_initialize as config_source
 def parse_args():
     parser = argparse.ArgumentParser(description="Create dataset from CSVs")
     parser.add_argument("--workload", type=str, required=True, help="Workload name (e.g., atax, bicg)")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
+    parser.add_argument("--experiment_tag", type=str, default="Mixed_II", help="Experiment directory tag")
     return parser.parse_args()
 
 # ==========================

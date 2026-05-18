@@ -9,7 +9,7 @@ template_xml = "/home/zhoushijun/sim/Gem5ToMcPAT/templates/Xeon.xml"
 mcpat_exec = "/home/zhoushijun/sim/mcpat/mcpat"
 
 # CoreMark 输出根目录
-coremark_base_dir = "/home/zhoushijun/sim/gem5/m5out/poly_sim/atax/Pre" 
+coremark_base_dir = "/home/zhoushijun/sim/gem5/m5out/poly_sim/atax/Mixed_II" 
 
 # 最大 run 数量，可以根据实际存在的 run_X 数量调整
 # 移除硬编码配置
@@ -98,7 +98,7 @@ if __name__ == "__main__":
     parser.add_argument("--workload", type=str, default="atax", help="Workload name") # 新增
     parser.add_argument("--max_runs", type=int, default=2000, help="Max run ID to scan")
     parser.add_argument("--workers", type=int, default=64, help="Number of threads")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
+    parser.add_argument("--experiment_tag", type=str, default="Mixed_II", help="Experiment directory tag")
     args = parser.parse_args()
     
     # 动态构建路径

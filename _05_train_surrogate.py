@@ -86,7 +86,7 @@ class MultitaskGPModel(gpytorch.models.ExactGP, GPyTorchModel):
 def train_model():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workload", type=str, required=True, help="Workload name")
-    parser.add_argument("--experiment_tag", type=str, default="Pre", help="Experiment directory tag")
+    parser.add_argument("--experiment_tag", type=str, default="Mixed_II", help="Experiment directory tag")
     args = parser.parse_args()
     
     workload = args.workload

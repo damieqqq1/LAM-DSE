@@ -3,34 +3,10 @@
 # ========================================================
 # DSE 全流程自动化脚本 (支持闭环迭代)
 # ========================================================
-# Notes:
-# - This script orchestrates a closed-loop DSE pipeline across multiple stages.
-# - All stdout/stderr are captured to a per-run log file for traceability.
-# - Results are organized by workload + experiment tag (timestamp).
-# 获取当前时间戳
-TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-
-# 定义日志目录 (例如放在 results 下的 logs 文件夹)
-LOG_DIR="/home/zhoushijun/framework_PolyBench/result/BoomExplorer/logs/${WORKLOAD}"
-mkdir -p "$LOG_DIR"
-
-# 定义日志文件路径
-LOG_FILE="${LOG_DIR}/run_${TIMESTAMP}.log"
-
-echo "📝 日志将保存至: $LOG_FILE"
-
-# === 关键：开始重定向 ===
-# 将后续所有的 标准输出(1) 和 错误输出(2) 都通过 tee 输出到屏幕和文件
-# 这里的 exec > >(...) 是 bash 的进程替换功能
-# After this point, every echo/command output is logged.
-exec > >(tee -i "$LOG_FILE") 2>&1
-# ========================================================
-# 使用时间戳作为实验的唯一标识，例如: ORt_20231230_120000
-EXP_TAG="Pre_$(date +"%Y%m%d_%H%M%S")"
-echo "🆔 本次实验标签: $EXP_TAG"
 
 # ========================================================
-# 1. 参数检查
+# 1. 参数检查与接收 (必须放在最前面，以便获取 WORKLOAD)
+# ========================================================
 if [ "$#" -lt 5 ]; then
     echo "使用方法: $0 <负载名称> <并行进程数> <初始样本数> <迭代轮数> <每轮样本数>"
     echo "  示例: $0 atax 64 200 5 15"
@@ -38,21 +14,35 @@ if [ "$#" -lt 5 ]; then
     exit 1
 fi
 
-# --- 接收位置参数 ---
-WORKLOAD=$1          # 新增: 负载名称
+WORKLOAD=$1          
 WORKERS=$2
 INIT_SAMPLES=$3
 ITERATIONS=$4
 BATCH_SIZE=$5
-# Parameter meanings:
-# - WORKLOAD: benchmark name (PolyBench workload)
-# - WORKERS: parallelism for simulation/processing tasks
-# - INIT_SAMPLES: number of initial design points to simulate
-# - ITERATIONS: number of closed-loop iterations
-# - BATCH_SIZE: number of new points recommended per iteration
+
+# ========================================================
+# 2. 标签与日志目录配置
+# ========================================================
+# 获取当前时间戳并生成实验标签
+TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
+EXP_TAG="Mixed_II_${TIMESTAMP}"
+
+# 定义基础目录 (与 _08_calc_pareto.py 中的 base_dir 保持完全一致)
+BASE_DIR="/home/zhoushijun/framework_PolyBench/result/BoomExplorer/${WORKLOAD}/${EXP_TAG}"
+mkdir -p "$BASE_DIR"
+
+# 定义日志文件路径，直接放在实验目录内部
+LOG_FILE="${BASE_DIR}/run_all_${TIMESTAMP}.log"
+
+echo "🆔 本次实验标签: $EXP_TAG"
+echo "📝 日志将保存至: $LOG_FILE"
+
+# === 关键：开始重定向 ===
+# 将后续所有的 标准输出(1) 和 错误输出(2) 都通过 tee 输出到屏幕和文件
+exec > >(tee -i "$LOG_FILE") 2>&1
+# ========================================================
 
 # --- 脚本文件名定义 (与上传的文件名保持一致) ---
-# These Python scripts implement each pipeline stage.
 SCRIPT_INIT="_01_initialize.py"
 SCRIPT_POWER="_02_calc_power.py"
 SCRIPT_EXTRACT="_03_extract_metrics.py"
@@ -170,17 +160,17 @@ do
     cd - > /dev/null
     
     echo "ℹ️  本轮新样本将从 run_${NEW_START_ID} 开始"
+    
     # --- Step 6.1: 推荐并运行仿真 ---
     echo "🔹 [Loop-Sim] 获取推荐点并运行仿真..."
     
     # Recommend new design points (batch) and run gem5 for them.
-    python3 $SCRIPT_RECOMMEND --workers $WORKERS --workload $WORKLOAD --n_samples $BATCH_SIZE --experiment_tag $EXP_TAG
+    # [修改]：增加了 --current_iter $i 参数传递给 Python 脚本
+    python3 $SCRIPT_RECOMMEND --workers $WORKERS --workload $WORKLOAD --n_samples $BATCH_SIZE --experiment_tag $EXP_TAG --current_iter $i
     
     check_error "Loop Recommendation"
 
-# --- Step 6.2: 目录重命名 ---
-    # ... (这部分重命名代码保持不变，确保它正确接续了 ID) ...
-    # (注意：原脚本里的重命名逻辑会将 run_opt_X 变成 run_${NEW_START_ID + X})
+    # --- Step 6.2: 目录重命名 ---
     echo "🔹 [Loop-Rename] 正在合并新样本目录..."
     cd $RESULT_DIR_BASE || exit 1
     OPT_DIRS=(run_opt_*)
@@ -218,13 +208,13 @@ do
     # Incremental training on updated dataset.
     python3 $SCRIPT_TRAIN --workload $WORKLOAD --experiment_tag $EXP_TAG
     check_error "Loop Train"
+    
     # 循环结束计时与统计
     T_END_LOOP=$(date +%s)
     ELAPSED_LOOP=$((T_END_LOOP - T_START_LOOP))
     
     echo "📊 [Statistics] 计算第 $i 轮帕累托指标..."
     
-    # ✅ [关键修改] 传递 --new_run_start_id 参数
     python3 $SCRIPT_PARETO \
         --workload $WORKLOAD \
         --stage "Iter_$i" \
